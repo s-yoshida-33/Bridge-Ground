@@ -80,10 +80,21 @@ type _BITMAPINFO struct {
 
 // ── Window / monitor helpers ──────────────────────────────────────────────────
 
+// appWindowTitles maps app names whose window title differs from the name
+// itself to the text to look for in the title.
+var appWindowTitles = map[string]string{
+	"WONDER-MAP-TOUCH": "WONDER MAP TOUCH",
+}
+
 // findWindowForApp returns the first visible window whose title contains
-// appName (case-insensitive). Returns 0 if no match found.
+// appName (or its entry in appWindowTitles), case-insensitive. Returns 0 if
+// no match found.
 func findWindowForApp(appName string) syscall.Handle {
-	needle := strings.ToLower(appName)
+	title := appName
+	if t, ok := appWindowTitles[appName]; ok {
+		title = t
+	}
+	needle := strings.ToLower(title)
 	var found syscall.Handle
 	cb := syscall.NewCallback(func(hwnd syscall.Handle, _ uintptr) uintptr {
 		vis, _, _ := _IsWindowVisible.Call(uintptr(hwnd))

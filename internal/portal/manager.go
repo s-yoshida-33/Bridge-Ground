@@ -24,6 +24,8 @@ var defaultSettingsDir = map[string]string{
 	"Gido-Touch":      `%USERPROFILE%\AppData\Local\com.tti.gido-touch`,
 	"Gido-Touch-Mini": `%USERPROFILE%\AppData\Local\com.tti.gido-touch-mini`,
 	"Grain-Link":      `%USERPROFILE%\AppData\Local\com.tti.grain-link`,
+	// WONDER MAP TOUCH (wonder-screen-factor) keeps its settings under C:\SignageData.
+	"WONDER-MAP-TOUCH": `C:\SignageData\wonder-map\settings`,
 }
 
 // defaultSettingsFiles holds the built-in file list for each known app.

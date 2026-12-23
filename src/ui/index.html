@@ -284,7 +284,11 @@
 <body>
     <div id="header">
         <h1>BridgeGround</h1>
-        <span id="header-version">v<span id="app-version">...</span></span>
+        <div style="display:flex; align-items:center; gap:14px;">
+            <span id="header-version">v<span id="app-version">...</span></span>
+            <!-- タスクバーを消した端末でも、トレイと同じく終了できるように（Issue #22） -->
+            <button id="quit-button" class="btn-danger btn-sm">終了</button>
+        </div>
     </div>
 
     <nav id="tab-nav">
@@ -472,6 +476,19 @@
             <div style="display:flex; gap:10px; justify-content:center;">
                 <button id="restart-later-btn" class="btn-secondary" style="padding:9px 20px; font-size:14px;">後で再起動</button>
                 <button id="restart-now-btn" class="btn-warning" style="padding:9px 20px; font-size:14px;">今すぐ再起動</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ── Quit confirm dialog（Issue #22） ── -->
+    <div id="quit-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.45); z-index:1000; align-items:center; justify-content:center;">
+        <div style="background:#fff; border-radius:10px; padding:32px 40px; text-align:center; max-width:400px; box-shadow:0 8px 32px rgba(0,0,0,0.18);">
+            <div style="font-size:36px; margin-bottom:12px;">&#9888;&#65039;</div>
+            <div style="font-size:16px; font-weight:700; margin-bottom:8px; color:#1a2233;">BridgeGround を終了しますか？</div>
+            <div style="font-size:13px; color:#667; margin-bottom:24px; line-height:1.6;">システムトレイの「終了」と同じく、アプリを終了します。<br>終了中は、フロアガイドへの店舗データの配信と WPC への報告が止まります。</div>
+            <div style="display:flex; gap:10px; justify-content:center;">
+                <button id="quit-cancel-btn" class="btn-secondary" style="padding:9px 20px; font-size:14px;">キャンセル</button>
+                <button id="quit-confirm-btn" class="btn-danger" style="padding:9px 20px; font-size:14px;">終了する</button>
             </div>
         </div>
     </div>

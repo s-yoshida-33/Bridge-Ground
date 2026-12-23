@@ -358,6 +358,32 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    // --- Quit（Issue #22）: 確認してから、システムトレイの「終了」と同じく終了する ---
+    const quitButton     = document.getElementById('quit-button');
+    const quitModal      = document.getElementById('quit-modal');
+    const quitConfirmBtn = document.getElementById('quit-confirm-btn');
+    const quitCancelBtn  = document.getElementById('quit-cancel-btn');
+    quitButton.addEventListener('click', () => {
+        quitModal.style.display = 'flex';
+    });
+    quitCancelBtn.addEventListener('click', () => {
+        quitModal.style.display = 'none';
+    });
+    quitModal.addEventListener('click', (e) => {
+        if (e.target === quitModal) quitModal.style.display = 'none';
+    });
+    quitConfirmBtn.addEventListener('click', async () => {
+        quitModal.style.display = 'none';
+        quitButton.disabled = true;
+        try {
+            await bridgeApi.quitApp();
+            document.body.innerHTML = '<div style="padding:48px; text-align:center; font-size:16px; color:#1a2233;">BridgeGround を終了しました。このページは閉じてかまいません。</div>';
+        } catch (err) {
+            showMessage('error', '終了できませんでした: ' + (err.message || err));
+            quitButton.disabled = false;
+        }
+    });
+
     // --- Save Settings ---
     saveButton.addEventListener('click', async () => {
         const portVal     = parseInt(document.getElementById('server-port-input').value);

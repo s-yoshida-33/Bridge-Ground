@@ -134,7 +134,7 @@ func (m *Manager) StartSync() (bool, error) {
 		})
 		count, err := m.syncShops()
 		if err != nil {
-			fmt.Printf("Error syncing shops: %v\n", err)
+			m.logSyncError("shops", err)
 		}
 		if count != 0 {
 			anyUpdated = true
@@ -153,7 +153,7 @@ func (m *Manager) StartSync() (bool, error) {
 		})
 		count, err := m.syncShopNews()
 		if err != nil {
-			fmt.Printf("Error syncing shop news: %v\n", err)
+			m.logSyncError("shop news", err)
 		}
 		if count != 0 {
 			anyUpdated = true
@@ -172,7 +172,7 @@ func (m *Manager) StartSync() (bool, error) {
 		})
 		count, err := m.syncEventNews()
 		if err != nil {
-			fmt.Printf("Error syncing event news: %v\n", err)
+			m.logSyncError("event news", err)
 		}
 		if count != 0 {
 			anyUpdated = true
@@ -191,7 +191,7 @@ func (m *Manager) StartSync() (bool, error) {
 		})
 		count, err := m.syncSpecials()
 		if err != nil {
-			fmt.Printf("Error syncing specials: %v\n", err)
+			m.logSyncError("specials", err)
 		}
 		if count != 0 {
 			anyUpdated = true
@@ -210,7 +210,7 @@ func (m *Manager) StartSync() (bool, error) {
 		})
 		count, err := m.syncSales()
 		if err != nil {
-			fmt.Printf("Error syncing sales: %v\n", err)
+			m.logSyncError("sales", err)
 		}
 		if count != 0 {
 			anyUpdated = true
@@ -229,7 +229,7 @@ func (m *Manager) StartSync() (bool, error) {
 		})
 		count, err := m.syncShopApp()
 		if err != nil {
-			fmt.Printf("Error syncing shop app options: %v\n", err)
+			m.logSyncError("shop app options", err)
 		}
 		if count != 0 {
 			anyUpdated = true
@@ -248,7 +248,7 @@ func (m *Manager) StartSync() (bool, error) {
 		})
 		count, err := m.syncGenres()
 		if err != nil {
-			fmt.Printf("Error syncing genres: %v\n", err)
+			m.logSyncError("genres", err)
 		}
 		if count != 0 {
 			anyUpdated = true
@@ -266,7 +266,7 @@ func (m *Manager) StartSync() (bool, error) {
 		})
 		count, err := m.syncFloors()
 		if err != nil {
-			fmt.Printf("Error syncing floors: %v\n", err)
+			m.logSyncError("floors", err)
 		}
 		if count != 0 {
 			anyUpdated = true
@@ -1598,6 +1598,12 @@ func (m *Manager) cleanupOrphanedFiles() error {
 	}
 
 	return nil
+}
+
+// logSyncError は、項目ごとの取得の失敗をログファイルに残す（Issue #28）。
+// WB はコンソールを持たないため、fmt.Printf だけでは残らない。失敗した項目は今のデータのまま。
+func (m *Manager) logSyncError(name string, err error) {
+	logging.Error("SYNC", fmt.Sprintf("Failed to sync %s; keeping the current data: %v", name, err))
 }
 
 func (m *Manager) fetchXML(url string) ([]byte, error) {

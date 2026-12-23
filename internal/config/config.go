@@ -7,7 +7,7 @@ import (
 )
 
 // Version is the application version
-var Version = "4.1.5"
+var Version = "4.1.6"
 
 type Config struct {
 	APISettings    APISettings    `json:"apiSettings"`

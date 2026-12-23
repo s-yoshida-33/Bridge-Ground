@@ -106,6 +106,7 @@ func main() {
 		return true, ""
 	}
 	srv.RestartFunc = restartSelf
+	srv.QuitFunc = func() { quitApp("settings page") }
 	go func() {
 		srv.Start()
 	}()
@@ -184,8 +185,7 @@ func onReady() {
 			case <-mOpen.ClickedCh:
 				openUI()
 			case <-mQuit.ClickedCh:
-				logging.Info("SYSTEM", "Quit requested via system tray")
-				systray.Quit()
+				quitApp("system tray")
 			}
 		}
 	}()
@@ -193,6 +193,12 @@ func onReady() {
 	if !globalCfg.SystemSettings.StartHidden {
 		openUI()
 	}
+}
+
+// quitApp は、アプリを終了する。システムトレイ・WEB設定画面の「終了」は、どちらもここを通る（Issue #22）。
+func quitApp(via string) {
+	logging.Info("SYSTEM", "Quit requested via "+via)
+	systray.Quit()
 }
 
 func onExit() {
@@ -288,6 +294,13 @@ func openUI() {
 
 	newUI.Bind("go_restartApp", func() error {
 		return restartSelf()
+	})
+
+	newUI.Bind("go_quitApp", func() {
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			quitApp("settings window")
+		}()
 	})
 
 	if !waitForServer(url, 10*time.Second) {

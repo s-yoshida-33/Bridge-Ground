@@ -20,6 +20,7 @@ type Server struct {
 	SaveConfigFunc func(cfg config.Config) error
 	StartSyncFunc  func() (bool, string)
 	RestartFunc    func() error
+	QuitFunc       func() // システムトレイの「終了」と同じ終了（Issue #22）
 	AppVersion     string
 	BaseDir        string
 }
@@ -50,6 +51,7 @@ func (s *Server) Start() {
 	mux.HandleFunc("/api/logs", s.handleLogs)
 	mux.HandleFunc("/api/version", s.handleVersion)
 	mux.HandleFunc("/api/restart", s.handleRestart)
+	mux.HandleFunc("/api/quit", s.handleQuit)
 
 	// External Apps API
 	mux.HandleFunc("/api/apps", s.handleAppsList)
@@ -766,6 +768,9 @@ func (s *Server) handleBridgeJS(w http.ResponseWriter, r *http.Request) {
 				restartApp: () => _isLorca
 					? window.go_restartApp()
 					: _post('/api/restart', {}),
+				quitApp: () => _isLorca
+					? window.go_quitApp()
+					: _post('/api/quit', {}),
 				onSyncProgress: function(callback) {
 					window._syncProgressCallback = callback;
 					if (!_isLorca && !window._syncProgressSSE) {

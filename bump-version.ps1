@@ -34,6 +34,23 @@ $c = $c -replace '"ProductVersion": "\d+\.\d+\.\d+\.\d+"', ('"ProductVersion": "
 $c | Set-Content $f
 Write-Host "  [OK] $f"
 
+# cmd/bridgeground/resource.syso (version info + icon embedded in the exe, Issue #26)
+# Regenerate it from versioninfo.json; otherwise the exe properties keep an old version.
+$goversioninfo = Get-Command goversioninfo -ErrorAction SilentlyContinue
+if (-not $goversioninfo) {
+    Write-Error "goversioninfo not found. Install it: go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest"
+    exit 1
+}
+Push-Location 'cmd\bridgeground'
+& $goversioninfo.Source -64 -icon='../../src/assets/icon.ico' -o resource.syso versioninfo.json
+$ok = $LASTEXITCODE -eq 0
+Pop-Location
+if (-not $ok) {
+    Write-Error "Failed to regenerate resource.syso"
+    exit 1
+}
+Write-Host "  [OK] cmd\bridgeground\resource.syso"
+
 # build/build-installer.ps1
 $f = 'build\build-installer.ps1'
 (Get-Content $f) -replace '\$Version\s*=\s*"[^"]+"', ('$Version    = "' + $Version + '"') |

@@ -1,6 +1,6 @@
 package main
 
-//go:generate goversioninfo -icon=../../src/assets/icon.ico
+//go:generate goversioninfo -64 -icon=../../src/assets/icon.ico
 
 import (
 	"bridge-ground/internal/config"

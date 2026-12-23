@@ -37,6 +37,8 @@ type Manager struct {
 	DB                 *db.Manager
 	progressCallback   func(SyncProgress)
 	dataUpdateCallback func(string)
+	// 今回の同期で、0件の一覧を受け取って取り込みを飛ばした、画像を持つ一覧（Issue #24）。あればクリーンアップしない。
+	emptyLists []string
 }
 
 // DownloadJob represents a task for the worker pool
@@ -89,6 +91,7 @@ func (m *Manager) setLastUpdateDateAll(key, value string) error {
 // StartSync executes the full synchronization process
 func (m *Manager) StartSync() (bool, error) {
 	fmt.Println("--- Starting Data Synchronization (Go) ---")
+	m.emptyLists = nil
 
 	m.notifyProgress(SyncProgress{
 		Main: &ProgressDetail{Percentage: 0, Message: "開始中..."},
@@ -278,7 +281,10 @@ func (m *Manager) StartSync() (bool, error) {
 	m.notifyProgress(SyncProgress{
 		Main: &ProgressDetail{Percentage: 95, Message: "古いファイルを整理中..."},
 	})
-	if err := m.cleanupOrphanedFiles(); err != nil {
+	if len(m.emptyLists) > 0 {
+		// 取り込み元の DB が止まっている間などに 0 件を返すことがある。手元の画像を残すため、整理しない。
+		logging.Warn("CLEANUP", fmt.Sprintf("Skipped file cleanup: empty list received for %s", strings.Join(m.emptyLists, ", ")))
+	} else if err := m.cleanupOrphanedFiles(); err != nil {
 		fmt.Printf("Error cleaning up files: %v\n", err)
 	}
 
@@ -292,6 +298,8 @@ func (m *Manager) StartSync() (bool, error) {
 
 // shouldDownloadImage determines if image file should be downloaded
 // Returns true if: file doesn't exist OR file is older than API update date
+// oldImagePath は、前の同期で保存した場所（DB の LocalPath）。以前はリモートのパスを渡していたため、
+// いつも「場所が変わった」になり、店の情報が変わるたびに全部の画像をダウンロードし直していた（Issue #24）。
 func (m *Manager) shouldDownloadImage(destPath string, updateDateStr string, oldImagePath string) bool {
 	// Always download if path changed
 	if destPath != oldImagePath {
@@ -452,17 +460,22 @@ func (m *Manager) resolveImageLocalPath(baseDir, subDir, itemID, relativePath st
 	if subDir == "" || itemID == "" {
 		return m.resolveLocalPath(baseDir, relativePath)
 	}
-	var filename string
+	var filename, query string
 	if strings.HasPrefix(relativePath, "http://") || strings.HasPrefix(relativePath, "https://") {
 		if u, err := url.Parse(relativePath); err == nil {
 			filename = filepath.Base(u.Path)
+			query = u.RawQuery
 		} else {
 			filename = filepath.Base(relativePath)
 		}
 	} else {
-		filename = filepath.Base(relativePath)
+		pathPart := relativePath
+		if i := strings.Index(pathPart, "?"); i >= 0 {
+			pathPart, query = pathPart[:i], pathPart[i+1:]
+		}
+		filename = filepath.Base(pathPart)
 	}
-	return filepath.Join(baseDir, subDir, itemID, filename)
+	return filepath.Join(baseDir, subDir, itemID, fileNameWithQuery(filename, query))
 }
 
 func (m *Manager) processDownloads(jobs []DownloadJob) int {
@@ -540,6 +553,10 @@ func (m *Manager) syncShops() (int, error) {
 		fmt.Printf("  ShopLogoThumb640x640: %q\n", firstItem.ShopLogoThumb640x640)
 		fmt.Printf("  ShopLogoThumbW640: %q\n", firstItem.ShopLogoThumbW640)
 	}
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("shops", len(resp.Items), true) {
+		return 0, nil
+	}
 	existingShops, err := m.loadAllShops()
 	if err != nil {
 		// If table doesn't exist, it might be fine on first run, but loadAllShops handles that via empty map if needed?
@@ -609,6 +626,8 @@ func (m *Manager) syncShops() (int, error) {
 
 	baseFileDir := m.getBaseFileDir()
 	var downloadJobs []DownloadJob
+	storedShopPaths := m.loadShopImageLocalPaths()
+	shopAppSyncEnabled := m.Config.SyncSettings.SyncTargets != nil && m.Config.SyncSettings.SyncTargets.ShopApp
 
 	for _, item := range resp.Items {
 		item.ShopID = strings.TrimSpace(item.ShopID)
@@ -647,8 +666,18 @@ func (m *Manager) syncShops() (int, error) {
 		
 		if exists {
 			// Compare fields
-			if shopsEqual(item, existingItem) {
+			// options は、shopApp の同期が後から書き換えるため、その同期をする間は比べない（Issue #24）。
+			// 比べると毎回「変わった」になり、全店の画像を同期のたびにダウンロードし直していた。
+			compared := item
+			if shopAppSyncEnabled {
+				compared.Options = existingItem.Options
+			}
+			if shopsEqual(compared, existingItem) {
 				needsUpdate = false
+			}
+			// 保存の場所の決め方を変えた（クエリ付きのパス、Issue #24）ときは、変更が無くても取り込み直す。
+			if !needsUpdate && storedShopPaths[item.ShopID] != m.expectedShopImagePaths(baseFileDir, item) {
+				needsUpdate = true
 			}
 			// Mark as processed by removing from map
 			delete(existingShops, item.ShopID)
@@ -681,7 +710,7 @@ func (m *Manager) syncShops() (int, error) {
 				item.Photo1RemoteURL = m.resolveURL(item.Photo1)
 				item.Photo1LocalPath = m.resolveImageLocalPath(baseFileDir, "shops", shopID, item.Photo1)
 				fmt.Printf("  [Photo1] Remote=%q, Local=%q\n", item.Photo1RemoteURL, item.Photo1LocalPath)
-				if m.shouldDownloadImage(item.Photo1LocalPath, item.UpdateDate, existingItem.Photo1) {
+				if m.shouldDownloadImage(item.Photo1LocalPath, item.UpdateDate, storedShopPaths[item.ShopID].photo1) {
 					fmt.Printf("  [Photo1] Adding to download queue\n")
 					downloadJobs = append(downloadJobs, DownloadJob{
 						RemoteURL:    item.Photo1RemoteURL,
@@ -693,7 +722,7 @@ func (m *Manager) syncShops() (int, error) {
 			if item.Photo2 != "" {
 				item.Photo2RemoteURL = m.resolveURL(item.Photo2)
 				item.Photo2LocalPath = m.resolveImageLocalPath(baseFileDir, "shops", shopID, item.Photo2)
-				if m.shouldDownloadImage(item.Photo2LocalPath, item.UpdateDate, existingItem.Photo2) {
+				if m.shouldDownloadImage(item.Photo2LocalPath, item.UpdateDate, storedShopPaths[item.ShopID].photo2) {
 					downloadJobs = append(downloadJobs, DownloadJob{
 						RemoteURL:    item.Photo2RemoteURL,
 						LocalPath:    item.Photo2LocalPath,
@@ -704,7 +733,7 @@ func (m *Manager) syncShops() (int, error) {
 			if item.ShopLogo != "" {
 				item.ShopLogoRemoteURL = m.resolveURL(item.ShopLogo)
 				item.ShopLogoLocalPath = m.resolveImageLocalPath(baseFileDir, "shops", shopID, item.ShopLogo)
-				if m.shouldDownloadImage(item.ShopLogoLocalPath, item.UpdateDate, existingItem.ShopLogo) {
+				if m.shouldDownloadImage(item.ShopLogoLocalPath, item.UpdateDate, storedShopPaths[item.ShopID].shopLogo) {
 					downloadJobs = append(downloadJobs, DownloadJob{
 						RemoteURL:    item.ShopLogoRemoteURL,
 						LocalPath:    item.ShopLogoLocalPath,
@@ -716,7 +745,7 @@ func (m *Manager) syncShops() (int, error) {
 				item.Photo1ThumbW640RemoteURL = m.resolveURL(item.Photo1ThumbW640)
 				item.Photo1ThumbW640LocalPath = m.resolveImageLocalPath(baseFileDir, "shops", shopID, item.Photo1ThumbW640)
 				fmt.Printf("  [Photo1ThumbW640] Remote=%q, Local=%q\n", item.Photo1ThumbW640RemoteURL, item.Photo1ThumbW640LocalPath)
-				if m.shouldDownloadImage(item.Photo1ThumbW640LocalPath, item.UpdateDate, existingItem.Photo1ThumbW640) {
+				if m.shouldDownloadImage(item.Photo1ThumbW640LocalPath, item.UpdateDate, storedShopPaths[item.ShopID].photo1W640) {
 					fmt.Printf("  [Photo1ThumbW640] Adding to download queue\n")
 					downloadJobs = append(downloadJobs, DownloadJob{
 						RemoteURL:    item.Photo1ThumbW640RemoteURL,
@@ -733,7 +762,7 @@ func (m *Manager) syncShops() (int, error) {
 				item.Photo2ThumbW640RemoteURL = m.resolveURL(item.Photo2ThumbW640)
 				item.Photo2ThumbW640LocalPath = m.resolveImageLocalPath(baseFileDir, "shops", shopID, item.Photo2ThumbW640)
 				fmt.Printf("  [Photo2ThumbW640] Remote=%q, Local=%q\n", item.Photo2ThumbW640RemoteURL, item.Photo2ThumbW640LocalPath)
-				if m.shouldDownloadImage(item.Photo2ThumbW640LocalPath, item.UpdateDate, existingItem.Photo2ThumbW640) {
+				if m.shouldDownloadImage(item.Photo2ThumbW640LocalPath, item.UpdateDate, storedShopPaths[item.ShopID].photo2W640) {
 					fmt.Printf("  [Photo2ThumbW640] Adding to download queue\n")
 					downloadJobs = append(downloadJobs, DownloadJob{
 						RemoteURL:    item.Photo2ThumbW640RemoteURL,
@@ -746,28 +775,12 @@ func (m *Manager) syncShops() (int, error) {
 			} else {
 				fmt.Printf("  [Photo2ThumbW640] Empty (no thumbnail)\n")
 			}
-			if item.ShopLogoThumb640x640 != "" {
-				item.ShopLogoThumb640x640RemoteURL = m.resolveURL(item.ShopLogoThumb640x640)
-				item.ShopLogoThumb640x640LocalPath = m.resolveImageLocalPath(baseFileDir, "shops", shopID, item.ShopLogoThumb640x640)
-				fmt.Printf("  [ShopLogoThumb640x640] Remote=%q, Local=%q\n", item.ShopLogoThumb640x640RemoteURL, item.ShopLogoThumb640x640LocalPath)
-				if m.shouldDownloadImage(item.ShopLogoThumb640x640LocalPath, item.UpdateDate, existingItem.ShopLogoThumb640x640) {
-					fmt.Printf("  [ShopLogoThumb640x640] Adding to download queue\n")
-					downloadJobs = append(downloadJobs, DownloadJob{
-						RemoteURL:    item.ShopLogoThumb640x640RemoteURL,
-						LocalPath:    item.ShopLogoThumb640x640LocalPath,
-						OldLocalPath: oldLocal(existingItem.ShopLogoThumb640x640, item.ShopLogoThumb640x640LocalPath),
-					})
-				} else {
-					fmt.Printf("  [ShopLogoThumb640x640] Skip download\n")
-				}
-			} else {
-				fmt.Printf("  [ShopLogoThumb640x640] Empty (no thumbnail)\n")
-			}
+			// shopLogoThumb640x640 は、どのアプリも使わないためダウンロードしない（Issue #24）。
 			if item.ShopLogoThumbW640 != "" {
 				item.ShopLogoThumbW640RemoteURL = m.resolveURL(item.ShopLogoThumbW640)
 				item.ShopLogoThumbW640LocalPath = m.resolveImageLocalPath(baseFileDir, "shops", shopID, item.ShopLogoThumbW640)
 				fmt.Printf("  [ShopLogoThumbW640] Remote=%q, Local=%q\n", item.ShopLogoThumbW640RemoteURL, item.ShopLogoThumbW640LocalPath)
-				if m.shouldDownloadImage(item.ShopLogoThumbW640LocalPath, item.UpdateDate, existingItem.ShopLogoThumbW640) {
+				if m.shouldDownloadImage(item.ShopLogoThumbW640LocalPath, item.UpdateDate, storedShopPaths[item.ShopID].shopLogoW640) {
 					fmt.Printf("  [ShopLogoThumbW640] Adding to download queue\n")
 					downloadJobs = append(downloadJobs, DownloadJob{
 						RemoteURL:    item.ShopLogoThumbW640RemoteURL,
@@ -824,7 +837,7 @@ func (m *Manager) syncShops() (int, error) {
 		for id := range existingShops {
 			if _, err := delStmt.Exec(id); err == nil {
 				deletedCount++
-				orphanedFiles = append(orphanedFiles, filepath.Join(baseFileDir, id))
+				orphanedFiles = append(orphanedFiles, filepath.Join(baseFileDir, "shops", id))
 			}
 		}
 		fmt.Printf("Deleted %d shops\n", deletedCount)
@@ -877,6 +890,10 @@ func (m *Manager) syncShopNews() (int, error) {
 	}
 	fmt.Printf("Parsed %d items from XML for Shop News\n", len(resp.Items))
 
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("shop_news", len(resp.Items), true) {
+		return 0, nil
+	}
 	existingNews, err := m.loadAllShopNews()
 	if err != nil {
 		fmt.Printf("Warning: Failed to load existing shop news: %v. Assuming empty.\n", err)
@@ -893,8 +910,8 @@ func (m *Manager) syncShopNews() (int, error) {
 		shop_news_id, shop_id, shop_name, shop_logo, shop_floors_name, 
 		title, body, categories, date_start, date_end, photo1,
 		photo1_remote_url, photo1_local_path, shop_logo_remote_url, shop_logo_local_path, 
-		update_date
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		update_date, photo1_thumb_w1080, photo1_thumb_w1080_local_path
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, err
 	}
@@ -924,26 +941,20 @@ func (m *Manager) syncShopNews() (int, error) {
 		if needsUpdate {
 			updateCount++
 
-			if item.Photo1 != "" {
-				item.Photo1RemoteURL = m.resolveURL(item.Photo1)
-				// Keyed by ShopNewsID (not ShopID): a shop can post multiple news items
-				// whose photo filenames collide, so the news item's own unique ID keeps
-				// each one's image in a separate directory instead of overwriting a
-				// shared one. Matches the pattern syncEventNews() uses with EventID.
-				item.Photo1LocalPath = m.resolveImageLocalPath(baseFileDir, "news", item.ShopNewsID, item.Photo1)
-				downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: item.Photo1RemoteURL, LocalPath: item.Photo1LocalPath})
-			}
-			if item.ShopLogo != "" {
-				item.ShopLogoRemoteURL = m.resolveURL(item.ShopLogo)
-				item.ShopLogoLocalPath = m.resolveImageLocalPath(baseFileDir, "news", item.ShopID, item.ShopLogo)
-				downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: item.ShopLogoRemoteURL, LocalPath: item.ShopLogoLocalPath})
-			}
+			// Keyed by ShopNewsID (not ShopID): a shop can post multiple news items
+			// whose photo filenames collide, so the news item's own unique ID keeps
+			// each one's image in a separate directory instead of overwriting a
+			// shared one. Matches the pattern syncEventNews() uses with EventID.
+			downloadJobs = append(downloadJobs, m.newsImageJobs(baseFileDir, "news", item.ShopNewsID,
+				item.Photo1, &item.Photo1RemoteURL, &item.Photo1LocalPath,
+				item.Photo1ThumbW1080, &item.Photo1ThumbW1080LocalPath)...)
+			// shopLogo は、どのアプリも使わないためダウンロードしない（Mini のニュースのロゴは shops のロゴを使う、Issue #24）。
 
 			if _, err := stmt.Exec(
 				item.ShopNewsID, item.ShopID, item.ShopName, item.ShopLogo, item.ShopFloorsName,
 				item.Title, item.Body, item.Categories, item.DateStart, item.DateEnd, item.Photo1,
 				item.Photo1RemoteURL, item.Photo1LocalPath, item.ShopLogoRemoteURL, item.ShopLogoLocalPath,
-				item.UpdateDate,
+				item.UpdateDate, item.Photo1ThumbW1080, item.Photo1ThumbW1080LocalPath,
 			); err != nil {
 				tx.Rollback()
 				fmt.Printf("ERROR: Failed to insert shop news %s: %v\n", item.ShopNewsID, err)
@@ -997,6 +1008,10 @@ func (m *Manager) syncEventNews() (int, error) {
 	}
 	fmt.Printf("Parsed %d items from XML for Event News\n", len(resp.Items))
 
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("event_news", len(resp.Items), true) {
+		return 0, nil
+	}
 	existingEvents, err := m.loadAllEventNews()
 	if err != nil {
 		fmt.Printf("Warning: Failed to load existing event news: %v. Assuming empty.\n", err)
@@ -1011,8 +1026,8 @@ func (m *Manager) syncEventNews() (int, error) {
 	}
 	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO event_news (
 		event_id, title, body, categories, date_start, date_end, display_end, venues, photo1,
-		photo1_remote_url, photo1_local_path, update_date
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		photo1_remote_url, photo1_local_path, update_date, photo1_thumb_w1080, photo1_thumb_w1080_local_path
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, err
 	}
@@ -1042,15 +1057,14 @@ func (m *Manager) syncEventNews() (int, error) {
 		if needsUpdate {
 			updateCount++
 
-			if item.Photo1 != "" {
-				item.Photo1RemoteURL = m.resolveURL(item.Photo1)
-				item.Photo1LocalPath = m.resolveImageLocalPath(baseFileDir, "events", item.EventID, item.Photo1)
-				downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: item.Photo1RemoteURL, LocalPath: item.Photo1LocalPath})
-			}
+			downloadJobs = append(downloadJobs, m.newsImageJobs(baseFileDir, "events", item.EventID,
+				item.Photo1, &item.Photo1RemoteURL, &item.Photo1LocalPath,
+				item.Photo1ThumbW1080, &item.Photo1ThumbW1080LocalPath)...)
 			if _, err := stmt.Exec(
 				item.EventID, item.Title, item.Body, item.Categories, item.DateStart, item.DateEnd,
 				item.DisplayEnd, item.Venues, item.Photo1,
 				item.Photo1RemoteURL, item.Photo1LocalPath, item.UpdateDate,
+				item.Photo1ThumbW1080, item.Photo1ThumbW1080LocalPath,
 			); err != nil {
 				tx.Rollback()
 				fmt.Printf("ERROR: Failed to insert event %s: %v\n", item.EventID, err)
@@ -1131,7 +1145,6 @@ func (m *Manager) syncSpecials() (int, error) {
 	}
 	defer stmt.Close()
 
-	baseFileDir := m.getBaseFileDir()
 	var downloadJobs []DownloadJob
 
 	for _, parent := range resp.Items {
@@ -1168,23 +1181,8 @@ func (m *Manager) syncSpecials() (int, error) {
 			if needsUpdate {
 				updateCount++
 
-				if item.SpecialImage != "" {
-					item.SpecialImageRemoteURL = m.resolveURL(item.SpecialImage)
-					item.SpecialImageLocalPath = m.resolveImageLocalPath(baseFileDir, "specials", item.SpecialID, item.SpecialImage)
-					downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: item.SpecialImageRemoteURL, LocalPath: item.SpecialImageLocalPath})
-				}
-
+				// 特集の画像（specialImage・specialImage2・shopLogo）は、特集を取得するアプリが無いためダウンロードしない（Issue #24）。
 				var specialImage2LocalPath string
-				if item.SpecialImage2 != "" {
-					remoteURL2 := m.resolveURL(item.SpecialImage2)
-					specialImage2LocalPath = m.resolveImageLocalPath(baseFileDir, "specials", item.SpecialID, item.SpecialImage2)
-					downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: remoteURL2, LocalPath: specialImage2LocalPath})
-				}
-
-				if item.ShopLogo != "" {
-					item.ShopLogoLocalPath = m.resolveImageLocalPath(baseFileDir, "specials", item.SpecialID, item.ShopLogo)
-					downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: m.resolveURL(item.ShopLogo), LocalPath: item.ShopLogoLocalPath})
-				}
 
 				if _, err := stmt.Exec(
 					item.SpecialID, item.SpecialTitleID, item.SpecialTitle,
@@ -1274,7 +1272,6 @@ func (m *Manager) syncSales() (int, error) {
 	}
 	defer stmt.Close()
 
-	baseFileDir := m.getBaseFileDir()
 	var downloadJobs []DownloadJob
 
 	for _, parent := range resp.Items {
@@ -1308,10 +1305,7 @@ func (m *Manager) syncSales() (int, error) {
 		if needsUpdate {
 			updateCount++
 
-			if item.SaleTitleImage != "" {
-				item.SaleTitleImageLocalPath = m.resolveImageLocalPath(baseFileDir, "sales", item.SaleID, item.SaleTitleImage)
-				downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: m.resolveURL(item.SaleTitleImage), LocalPath: item.SaleTitleImageLocalPath})
-			}
+			// saleTitleImage は、セールを取得するアプリが無いためダウンロードしない（Issue #24）。
 
 			if _, err := stmt.Exec(
 				item.SaleID, item.SaleTitleID, item.SaleTitle,
@@ -1429,6 +1423,10 @@ func (m *Manager) syncGenres() (int, error) {
 		return 0, err
 	}
 
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("genres", len(resp.Items), false) {
+		return 0, nil
+	}
 	existingGenres, err := m.loadAllGenres()
 	if err != nil {
 		fmt.Printf("Warning: Failed to load existing genres: %v. Assuming empty.\n", err)
@@ -1497,6 +1495,10 @@ func (m *Manager) syncGenres() (int, error) {
 func (m *Manager) cleanupOrphanedFiles() error {
 	baseFileDir := m.getBaseFileDir()
 
+	// 0. ダウンロードしなくなった画像（Issue #24）の LocalPath を、変更の無いレコードからも消す。
+	// これで、修正前にダウンロードしたファイルも、下の整理で消える。
+	m.clearExcludedImagePaths()
+
 	// 1. Collect all valid local paths from DB
 	validPaths := make(map[string]bool)
 
@@ -1506,15 +1508,11 @@ func (m *Manager) cleanupOrphanedFiles() error {
 		"SELECT shop_logo_local_path FROM shops WHERE shop_logo_local_path != ''",
 		"SELECT photo1_thumb_w640_local_path FROM shops WHERE photo1_thumb_w640_local_path != ''",
 		"SELECT photo2_thumb_w640_local_path FROM shops WHERE photo2_thumb_w640_local_path != ''",
-		"SELECT shop_logo_thumb_640x640_local_path FROM shops WHERE shop_logo_thumb_640x640_local_path != ''",
 		"SELECT shop_logo_thumb_w640_local_path FROM shops WHERE shop_logo_thumb_w640_local_path != ''",
 		"SELECT photo1_local_path FROM shop_news WHERE photo1_local_path != ''",
-		"SELECT shop_logo_local_path FROM shop_news WHERE shop_logo_local_path != ''",
 		"SELECT photo1_local_path FROM event_news WHERE photo1_local_path != ''",
-		"SELECT special_image_local_path FROM specials WHERE special_image_local_path != ''",
-		"SELECT special_image2_local_path FROM specials WHERE special_image2_local_path != ''",
-		"SELECT shop_logo_local_path FROM specials WHERE shop_logo_local_path != ''",
-		"SELECT shop_logo_local_path FROM sales WHERE shop_logo_local_path != ''",
+		"SELECT photo1_thumb_w1080_local_path FROM shop_news WHERE photo1_thumb_w1080_local_path != ''",
+		"SELECT photo1_thumb_w1080_local_path FROM event_news WHERE photo1_thumb_w1080_local_path != ''",
 	}
 
 	for _, q := range queries {
@@ -1933,7 +1931,7 @@ func shopsEqual(a, b models.ShopItem) bool {
 func (m *Manager) loadAllShopNews() (map[string]models.ShopNewsItem, error) {
 	query := `SELECT 
 		shop_news_id, shop_id, shop_name, shop_logo, shop_floors_name, title, body, categories,
-		date_start, date_end, photo1, update_date
+		date_start, date_end, photo1, update_date, COALESCE(photo1_thumb_w1080,'')
 		FROM shop_news`
 
 	rows, err := m.DB.Conn.Query(query)
@@ -1952,7 +1950,7 @@ func (m *Manager) loadAllShopNews() (map[string]models.ShopNewsItem, error) {
 
 		if err := rows.Scan(
 			&shopNewsId, &shopId, &shopName, &shopLogo, &shopFloorsName, &title, &body, &categories,
-			&dateStart, &dateEnd, &photo1, &updateDate,
+			&dateStart, &dateEnd, &photo1, &updateDate, &item.Photo1ThumbW1080,
 		); err != nil {
 			continue
 		}
@@ -1994,13 +1992,14 @@ func shopNewsEqual(a, b models.ShopNewsItem) bool {
 		a.DateStart == b.DateStart &&
 		a.DateEnd == b.DateEnd &&
 		a.Photo1 == b.Photo1 &&
+		a.Photo1ThumbW1080 == b.Photo1ThumbW1080 &&
 		a.UpdateDate == b.UpdateDate
 }
 
 func (m *Manager) loadAllEventNews() (map[string]models.EventNewsItem, error) {
 	query := `SELECT 
 		event_id, title, body, categories, date_start, date_end, display_end, venues,
-		photo1, update_date
+		photo1, update_date, COALESCE(photo1_thumb_w1080,'')
 		FROM event_news`
 
 	rows, err := m.DB.Conn.Query(query)
@@ -2019,7 +2018,7 @@ func (m *Manager) loadAllEventNews() (map[string]models.EventNewsItem, error) {
 
 		if err := rows.Scan(
 			&eventId, &title, &body, &categories, &dateStart, &dateEnd, &displayEnd, &venues,
-			&photo1, &updateDate,
+			&photo1, &updateDate, &item.Photo1ThumbW1080,
 		); err != nil {
 			continue
 		}
@@ -2057,6 +2056,7 @@ func eventNewsEqual(a, b models.EventNewsItem) bool {
 		a.DisplayEnd == b.DisplayEnd &&
 		a.Venues == b.Venues &&
 		a.Photo1 == b.Photo1 &&
+		a.Photo1ThumbW1080 == b.Photo1ThumbW1080 &&
 		a.UpdateDate == b.UpdateDate
 }
 
@@ -2292,6 +2292,10 @@ func (m *Manager) syncFloors() (int, error) {
 		return 0, err
 	}
 
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("floors", len(resp.Items), false) {
+		return 0, nil
+	}
 	existingFloors, err := m.loadAllFloors()
 	if err != nil {
 		fmt.Printf("Warning: Failed to load existing floors: %v. Assuming empty.\n", err)

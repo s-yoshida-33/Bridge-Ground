@@ -125,6 +125,11 @@ type EventNewsItem struct {
 	
 	Photo1RemoteURL string   `db:"photo1_remote_url" json:"-"`
 	Photo1LocalPath string   `db:"photo1_local_path" json:"photo1LocalPath"`
+
+	// 横幅1080pxのサムネイル（Issue #24）。ニュースの画像はこれをダウンロードする（WSC の WEB フィードと同じ）。
+	// 無いときだけ photo1 をダウンロードする。
+	Photo1ThumbW1080          string `xml:"photo1ThumbW1080" db:"photo1_thumb_w1080" json:"photo1ThumbW1080"`
+	Photo1ThumbW1080LocalPath string `db:"photo1_thumb_w1080_local_path" json:"photo1ThumbW1080LocalPath"`
 	
 	UpdateDate      string   `xml:"updateDate" db:"update_date" json:"updateDate"`
 }
@@ -147,6 +152,11 @@ type ShopNewsItem struct {
 	
 	Photo1RemoteURL string   `db:"photo1_remote_url" json:"-"`
 	Photo1LocalPath string   `db:"photo1_local_path" json:"photo1LocalPath"`
+
+	// 横幅1080pxのサムネイル（Issue #24）。ニュースの画像はこれをダウンロードする（WSC の WEB フィードと同じ）。
+	// 無いときだけ photo1 をダウンロードする。
+	Photo1ThumbW1080          string `xml:"photo1ThumbW1080" db:"photo1_thumb_w1080" json:"photo1ThumbW1080"`
+	Photo1ThumbW1080LocalPath string `db:"photo1_thumb_w1080_local_path" json:"photo1ThumbW1080LocalPath"`
 	ShopLogoRemoteURL string `db:"shop_logo_remote_url" json:"-"`
 	ShopLogoLocalPath string `db:"shop_logo_local_path" json:"shopLogoLocalPath"`
 	

@@ -182,6 +182,8 @@ func (m *Manager) InitializeSchema() error {
 			photo1 TEXT,
 			photo1_remote_url TEXT,
 			photo1_local_path TEXT,
+			photo1_thumb_w1080 TEXT,
+			photo1_thumb_w1080_local_path TEXT,
 			update_date TEXT
 		)`,
 		`CREATE TABLE IF NOT EXISTS shop_news (
@@ -200,6 +202,8 @@ func (m *Manager) InitializeSchema() error {
 			photo1_local_path TEXT,
 			shop_logo_remote_url TEXT,
 			shop_logo_local_path TEXT,
+			photo1_thumb_w1080 TEXT,
+			photo1_thumb_w1080_local_path TEXT,
 			update_date TEXT
 		)`,
 		`CREATE TABLE IF NOT EXISTS genres (
@@ -286,6 +290,8 @@ func (m *Manager) InitializeSchema() error {
 		"ALTER TABLE event_news ADD COLUMN display_end TEXT",
 		"ALTER TABLE event_news ADD COLUMN venues TEXT",
 		"ALTER TABLE event_news ADD COLUMN photo1 TEXT",
+		"ALTER TABLE event_news ADD COLUMN photo1_thumb_w1080 TEXT",
+		"ALTER TABLE event_news ADD COLUMN photo1_thumb_w1080_local_path TEXT",
 
 		"ALTER TABLE shop_news ADD COLUMN shop_name TEXT",
 		"ALTER TABLE shop_news ADD COLUMN shop_logo TEXT",
@@ -296,6 +302,8 @@ func (m *Manager) InitializeSchema() error {
 		"ALTER TABLE shop_news ADD COLUMN date_start TEXT",
 		"ALTER TABLE shop_news ADD COLUMN date_end TEXT",
 		"ALTER TABLE shop_news ADD COLUMN photo1 TEXT",
+		"ALTER TABLE shop_news ADD COLUMN photo1_thumb_w1080 TEXT",
+		"ALTER TABLE shop_news ADD COLUMN photo1_thumb_w1080_local_path TEXT",
 
 		"ALTER TABLE shops ADD COLUMN photo1_thumb_w640 TEXT",
 		"ALTER TABLE shops ADD COLUMN photo1_thumb_w640_remote_url TEXT",

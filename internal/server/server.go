@@ -384,7 +384,8 @@ func (s *Server) FetchEventNews() ([]models.EventNewsItem, error) {
 	}
 	query := `SELECT 
 		event_id, title, body, categories, date_start, date_end, display_end, venues,
-		photo1, photo1_remote_url, photo1_local_path, update_date
+		photo1, photo1_remote_url, photo1_local_path, update_date,
+		COALESCE(photo1_thumb_w1080,''), COALESCE(photo1_thumb_w1080_local_path,'')
 		FROM event_news`
 	rows, err := s.DB.Conn.Query(query)
 	if err != nil {
@@ -395,7 +396,7 @@ func (s *Server) FetchEventNews() ([]models.EventNewsItem, error) {
 	for rows.Next() {
 		var item models.EventNewsItem
 		var (eventId, title, body, categories, dateStart, dateEnd, displayEnd, venues, photo1, photo1RemoteUrl, photo1LocalPath, updateDate *string)
-		if err := rows.Scan(&eventId, &title, &body, &categories, &dateStart, &dateEnd, &displayEnd, &venues, &photo1, &photo1RemoteUrl, &photo1LocalPath, &updateDate); err != nil {
+		if err := rows.Scan(&eventId, &title, &body, &categories, &dateStart, &dateEnd, &displayEnd, &venues, &photo1, &photo1RemoteUrl, &photo1LocalPath, &updateDate, &item.Photo1ThumbW1080, &item.Photo1ThumbW1080LocalPath); err != nil {
 			fmt.Printf("Scan error: %v\n", err)
 			continue
 		}
@@ -420,7 +421,8 @@ func (s *Server) FetchShopNews() ([]models.ShopNewsItem, error) {
 	query := `SELECT 
 		shop_news_id, shop_id, shop_name, shop_logo, shop_floors_name, title, body, categories,
 		date_start, date_end, photo1, photo1_remote_url, photo1_local_path,
-		shop_logo_remote_url, shop_logo_local_path, update_date
+		shop_logo_remote_url, shop_logo_local_path, update_date,
+		COALESCE(photo1_thumb_w1080,''), COALESCE(photo1_thumb_w1080_local_path,'')
 		FROM shop_news`
 	rows, err := s.DB.Conn.Query(query)
 	if err != nil {
@@ -431,7 +433,7 @@ func (s *Server) FetchShopNews() ([]models.ShopNewsItem, error) {
 	for rows.Next() {
 		var item models.ShopNewsItem
 		var (shopNewsId, shopId, shopName, shopLogo, shopFloorsName, title, body, categories, dateStart, dateEnd, photo1, photo1RemoteUrl, photo1LocalPath, shopLogoRemoteUrl, shopLogoLocalPath, updateDate *string)
-		if err := rows.Scan(&shopNewsId, &shopId, &shopName, &shopLogo, &shopFloorsName, &title, &body, &categories, &dateStart, &dateEnd, &photo1, &photo1RemoteUrl, &photo1LocalPath, &shopLogoRemoteUrl, &shopLogoLocalPath, &updateDate); err != nil {
+		if err := rows.Scan(&shopNewsId, &shopId, &shopName, &shopLogo, &shopFloorsName, &title, &body, &categories, &dateStart, &dateEnd, &photo1, &photo1RemoteUrl, &photo1LocalPath, &shopLogoRemoteUrl, &shopLogoLocalPath, &updateDate, &item.Photo1ThumbW1080, &item.Photo1ThumbW1080LocalPath); err != nil {
 			fmt.Printf("Scan error: %v\n", err)
 			continue
 		}

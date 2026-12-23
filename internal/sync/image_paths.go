@@ -90,3 +90,38 @@ func fileNameWithQuery(filename, query string) string {
 	ext := filepath.Ext(filename)
 	return strings.TrimSuffix(filename, ext) + "_" + suffix + ext
 }
+
+// newsImageJobs は、ニュースの画像のダウンロード（Issue #24）。横幅1080pxのサムネイル（photo1ThumbW1080）が
+// あればそれだけをダウンロードし、photo1 はダウンロードしない（LocalPath を空にする）。サムネイルが無いときだけ
+// photo1 をダウンロードする。WSC の WEB フィードも、ニュースの画像は photo1ThumbW1080 を使う。
+func (m *Manager) newsImageJobs(baseFileDir, subDir, itemID, photo1 string, photo1RemoteURL, photo1LocalPath *string,
+	thumbW1080 string, thumbW1080LocalPath *string) []DownloadJob {
+	*photo1RemoteURL, *photo1LocalPath, *thumbW1080LocalPath = "", "", ""
+	if photo1 != "" {
+		*photo1RemoteURL = m.resolveURL(photo1)
+	}
+	switch {
+	case thumbW1080 != "":
+		*thumbW1080LocalPath = m.resolveImageLocalPath(baseFileDir, subDir, itemID, thumbW1080)
+		return []DownloadJob{{RemoteURL: m.resolveURL(thumbW1080), LocalPath: *thumbW1080LocalPath}}
+	case photo1 != "":
+		*photo1LocalPath = m.resolveImageLocalPath(baseFileDir, subDir, itemID, photo1)
+		return []DownloadJob{{RemoteURL: *photo1RemoteURL, LocalPath: *photo1LocalPath}}
+	}
+	return nil
+}
+
+// skipEmptyList は、一覧が 0 件なら true を返す（Issue #24）。取り込み元の DB が止まっている間は、エラーではなく
+// 0 件の成功が返る。そのまま取り込むと全件を削除し、手元の画像もクリーンアップで消えるため、今のデータを変えずに
+// 飛ばす。[holdsImages]（店・ニュース）なら、この同期ではクリーンアップもしない。
+// 特集・セールは、0 件がふつうにあり、画像もダウンロードしないため、ここを通さない。
+func (m *Manager) skipEmptyList(name string, count int, holdsImages bool) bool {
+	if count > 0 {
+		return false
+	}
+	if holdsImages {
+		m.emptyLists = append(m.emptyLists, name)
+	}
+	logging.Warn("SYNC", fmt.Sprintf("Received an empty %s list; keeping the current data (sync skipped)", name))
+	return true
+}

@@ -37,6 +37,8 @@ type Manager struct {
 	DB                 *db.Manager
 	progressCallback   func(SyncProgress)
 	dataUpdateCallback func(string)
+	// 今回の同期で、0件の一覧を受け取って取り込みを飛ばした、画像を持つ一覧（Issue #24）。あればクリーンアップしない。
+	emptyLists []string
 }
 
 // DownloadJob represents a task for the worker pool
@@ -89,6 +91,7 @@ func (m *Manager) setLastUpdateDateAll(key, value string) error {
 // StartSync executes the full synchronization process
 func (m *Manager) StartSync() (bool, error) {
 	fmt.Println("--- Starting Data Synchronization (Go) ---")
+	m.emptyLists = nil
 
 	m.notifyProgress(SyncProgress{
 		Main: &ProgressDetail{Percentage: 0, Message: "開始中..."},
@@ -278,7 +281,10 @@ func (m *Manager) StartSync() (bool, error) {
 	m.notifyProgress(SyncProgress{
 		Main: &ProgressDetail{Percentage: 95, Message: "古いファイルを整理中..."},
 	})
-	if err := m.cleanupOrphanedFiles(); err != nil {
+	if len(m.emptyLists) > 0 {
+		// 取り込み元の DB が止まっている間などに 0 件を返すことがある。手元の画像を残すため、整理しない。
+		logging.Warn("CLEANUP", fmt.Sprintf("Skipped file cleanup: empty list received for %s", strings.Join(m.emptyLists, ", ")))
+	} else if err := m.cleanupOrphanedFiles(); err != nil {
 		fmt.Printf("Error cleaning up files: %v\n", err)
 	}
 
@@ -546,6 +552,10 @@ func (m *Manager) syncShops() (int, error) {
 		fmt.Printf("  Photo2ThumbW640: %q\n", firstItem.Photo2ThumbW640)
 		fmt.Printf("  ShopLogoThumb640x640: %q\n", firstItem.ShopLogoThumb640x640)
 		fmt.Printf("  ShopLogoThumbW640: %q\n", firstItem.ShopLogoThumbW640)
+	}
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("shops", len(resp.Items), true) {
+		return 0, nil
 	}
 	existingShops, err := m.loadAllShops()
 	if err != nil {
@@ -880,6 +890,10 @@ func (m *Manager) syncShopNews() (int, error) {
 	}
 	fmt.Printf("Parsed %d items from XML for Shop News\n", len(resp.Items))
 
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("shop_news", len(resp.Items), true) {
+		return 0, nil
+	}
 	existingNews, err := m.loadAllShopNews()
 	if err != nil {
 		fmt.Printf("Warning: Failed to load existing shop news: %v. Assuming empty.\n", err)
@@ -896,8 +910,8 @@ func (m *Manager) syncShopNews() (int, error) {
 		shop_news_id, shop_id, shop_name, shop_logo, shop_floors_name, 
 		title, body, categories, date_start, date_end, photo1,
 		photo1_remote_url, photo1_local_path, shop_logo_remote_url, shop_logo_local_path, 
-		update_date
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		update_date, photo1_thumb_w1080, photo1_thumb_w1080_local_path
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, err
 	}
@@ -927,22 +941,20 @@ func (m *Manager) syncShopNews() (int, error) {
 		if needsUpdate {
 			updateCount++
 
-			if item.Photo1 != "" {
-				item.Photo1RemoteURL = m.resolveURL(item.Photo1)
-				// Keyed by ShopNewsID (not ShopID): a shop can post multiple news items
-				// whose photo filenames collide, so the news item's own unique ID keeps
-				// each one's image in a separate directory instead of overwriting a
-				// shared one. Matches the pattern syncEventNews() uses with EventID.
-				item.Photo1LocalPath = m.resolveImageLocalPath(baseFileDir, "news", item.ShopNewsID, item.Photo1)
-				downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: item.Photo1RemoteURL, LocalPath: item.Photo1LocalPath})
-			}
+			// Keyed by ShopNewsID (not ShopID): a shop can post multiple news items
+			// whose photo filenames collide, so the news item's own unique ID keeps
+			// each one's image in a separate directory instead of overwriting a
+			// shared one. Matches the pattern syncEventNews() uses with EventID.
+			downloadJobs = append(downloadJobs, m.newsImageJobs(baseFileDir, "news", item.ShopNewsID,
+				item.Photo1, &item.Photo1RemoteURL, &item.Photo1LocalPath,
+				item.Photo1ThumbW1080, &item.Photo1ThumbW1080LocalPath)...)
 			// shopLogo は、どのアプリも使わないためダウンロードしない（Mini のニュースのロゴは shops のロゴを使う、Issue #24）。
 
 			if _, err := stmt.Exec(
 				item.ShopNewsID, item.ShopID, item.ShopName, item.ShopLogo, item.ShopFloorsName,
 				item.Title, item.Body, item.Categories, item.DateStart, item.DateEnd, item.Photo1,
 				item.Photo1RemoteURL, item.Photo1LocalPath, item.ShopLogoRemoteURL, item.ShopLogoLocalPath,
-				item.UpdateDate,
+				item.UpdateDate, item.Photo1ThumbW1080, item.Photo1ThumbW1080LocalPath,
 			); err != nil {
 				tx.Rollback()
 				fmt.Printf("ERROR: Failed to insert shop news %s: %v\n", item.ShopNewsID, err)
@@ -996,6 +1008,10 @@ func (m *Manager) syncEventNews() (int, error) {
 	}
 	fmt.Printf("Parsed %d items from XML for Event News\n", len(resp.Items))
 
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("event_news", len(resp.Items), true) {
+		return 0, nil
+	}
 	existingEvents, err := m.loadAllEventNews()
 	if err != nil {
 		fmt.Printf("Warning: Failed to load existing event news: %v. Assuming empty.\n", err)
@@ -1010,8 +1026,8 @@ func (m *Manager) syncEventNews() (int, error) {
 	}
 	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO event_news (
 		event_id, title, body, categories, date_start, date_end, display_end, venues, photo1,
-		photo1_remote_url, photo1_local_path, update_date
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		photo1_remote_url, photo1_local_path, update_date, photo1_thumb_w1080, photo1_thumb_w1080_local_path
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, err
 	}
@@ -1041,15 +1057,14 @@ func (m *Manager) syncEventNews() (int, error) {
 		if needsUpdate {
 			updateCount++
 
-			if item.Photo1 != "" {
-				item.Photo1RemoteURL = m.resolveURL(item.Photo1)
-				item.Photo1LocalPath = m.resolveImageLocalPath(baseFileDir, "events", item.EventID, item.Photo1)
-				downloadJobs = append(downloadJobs, DownloadJob{RemoteURL: item.Photo1RemoteURL, LocalPath: item.Photo1LocalPath})
-			}
+			downloadJobs = append(downloadJobs, m.newsImageJobs(baseFileDir, "events", item.EventID,
+				item.Photo1, &item.Photo1RemoteURL, &item.Photo1LocalPath,
+				item.Photo1ThumbW1080, &item.Photo1ThumbW1080LocalPath)...)
 			if _, err := stmt.Exec(
 				item.EventID, item.Title, item.Body, item.Categories, item.DateStart, item.DateEnd,
 				item.DisplayEnd, item.Venues, item.Photo1,
 				item.Photo1RemoteURL, item.Photo1LocalPath, item.UpdateDate,
+				item.Photo1ThumbW1080, item.Photo1ThumbW1080LocalPath,
 			); err != nil {
 				tx.Rollback()
 				fmt.Printf("ERROR: Failed to insert event %s: %v\n", item.EventID, err)
@@ -1408,6 +1423,10 @@ func (m *Manager) syncGenres() (int, error) {
 		return 0, err
 	}
 
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("genres", len(resp.Items), false) {
+		return 0, nil
+	}
 	existingGenres, err := m.loadAllGenres()
 	if err != nil {
 		fmt.Printf("Warning: Failed to load existing genres: %v. Assuming empty.\n", err)
@@ -1492,6 +1511,8 @@ func (m *Manager) cleanupOrphanedFiles() error {
 		"SELECT shop_logo_thumb_w640_local_path FROM shops WHERE shop_logo_thumb_w640_local_path != ''",
 		"SELECT photo1_local_path FROM shop_news WHERE photo1_local_path != ''",
 		"SELECT photo1_local_path FROM event_news WHERE photo1_local_path != ''",
+		"SELECT photo1_thumb_w1080_local_path FROM shop_news WHERE photo1_thumb_w1080_local_path != ''",
+		"SELECT photo1_thumb_w1080_local_path FROM event_news WHERE photo1_thumb_w1080_local_path != ''",
 	}
 
 	for _, q := range queries {
@@ -1910,7 +1931,7 @@ func shopsEqual(a, b models.ShopItem) bool {
 func (m *Manager) loadAllShopNews() (map[string]models.ShopNewsItem, error) {
 	query := `SELECT 
 		shop_news_id, shop_id, shop_name, shop_logo, shop_floors_name, title, body, categories,
-		date_start, date_end, photo1, update_date
+		date_start, date_end, photo1, update_date, COALESCE(photo1_thumb_w1080,'')
 		FROM shop_news`
 
 	rows, err := m.DB.Conn.Query(query)
@@ -1929,7 +1950,7 @@ func (m *Manager) loadAllShopNews() (map[string]models.ShopNewsItem, error) {
 
 		if err := rows.Scan(
 			&shopNewsId, &shopId, &shopName, &shopLogo, &shopFloorsName, &title, &body, &categories,
-			&dateStart, &dateEnd, &photo1, &updateDate,
+			&dateStart, &dateEnd, &photo1, &updateDate, &item.Photo1ThumbW1080,
 		); err != nil {
 			continue
 		}
@@ -1971,13 +1992,14 @@ func shopNewsEqual(a, b models.ShopNewsItem) bool {
 		a.DateStart == b.DateStart &&
 		a.DateEnd == b.DateEnd &&
 		a.Photo1 == b.Photo1 &&
+		a.Photo1ThumbW1080 == b.Photo1ThumbW1080 &&
 		a.UpdateDate == b.UpdateDate
 }
 
 func (m *Manager) loadAllEventNews() (map[string]models.EventNewsItem, error) {
 	query := `SELECT 
 		event_id, title, body, categories, date_start, date_end, display_end, venues,
-		photo1, update_date
+		photo1, update_date, COALESCE(photo1_thumb_w1080,'')
 		FROM event_news`
 
 	rows, err := m.DB.Conn.Query(query)
@@ -1996,7 +2018,7 @@ func (m *Manager) loadAllEventNews() (map[string]models.EventNewsItem, error) {
 
 		if err := rows.Scan(
 			&eventId, &title, &body, &categories, &dateStart, &dateEnd, &displayEnd, &venues,
-			&photo1, &updateDate,
+			&photo1, &updateDate, &item.Photo1ThumbW1080,
 		); err != nil {
 			continue
 		}
@@ -2034,6 +2056,7 @@ func eventNewsEqual(a, b models.EventNewsItem) bool {
 		a.DisplayEnd == b.DisplayEnd &&
 		a.Venues == b.Venues &&
 		a.Photo1 == b.Photo1 &&
+		a.Photo1ThumbW1080 == b.Photo1ThumbW1080 &&
 		a.UpdateDate == b.UpdateDate
 }
 
@@ -2269,6 +2292,10 @@ func (m *Manager) syncFloors() (int, error) {
 		return 0, err
 	}
 
+	// 0 件なら、取り込み元の止まっている間とみなし、今のデータを変えない（Issue #24）。
+	if m.skipEmptyList("floors", len(resp.Items), false) {
+		return 0, nil
+	}
 	existingFloors, err := m.loadAllFloors()
 	if err != nil {
 		fmt.Printf("Warning: Failed to load existing floors: %v. Assuming empty.\n", err)
